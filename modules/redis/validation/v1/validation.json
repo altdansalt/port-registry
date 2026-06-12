@@ -1,0 +1,52 @@
+{
+  "bazel_version": "9.1.1",
+  "steps": [
+    {
+      "name": "existing_full_build",
+      "command": [
+        "bazel",
+        "build",
+        "//:existing_full_build"
+      ],
+      "timeout_seconds": 2400,
+      "informational": false
+    },
+    {
+      "name": "existing_tests",
+      "command": [
+        "bazel",
+        "test",
+        "//:existing_tests",
+        "--test_output=summary"
+      ],
+      "timeout_seconds": 3600,
+      "informational": false
+    },
+    {
+      "name": "build_parity",
+      "command": [
+        "bazel",
+        "test",
+        "//:build_parity",
+        "--test_output=errors"
+      ],
+      "timeout_seconds": 2400,
+      "informational": true
+    },
+    {
+      "name": "bazel_tests",
+      "command": [
+        "bazel",
+        "test",
+        "//:bazel_tests",
+        "--test_output=summary"
+      ],
+      "timeout_seconds": 3600,
+      "informational": false
+    }
+  ],
+  "scoring_queries": {
+    "all_targets": "//...",
+    "native_tests": "tests(//...)"
+  }
+}

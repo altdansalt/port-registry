@@ -1,0 +1,5 @@
+{
+  "url": "https://github.com/redis/redis/archive/refs/tags/8.8.0.tar.gz",
+  "integrity": "sha256-GXNs5hF9kLPfAyUExuXBzkFmeuR/BzKBtA0vJ0wgCnQ=",
+  "strip_prefix": "redis-8.8.0"
+}

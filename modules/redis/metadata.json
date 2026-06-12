@@ -1,0 +1,11 @@
+{
+  "homepage": "https://github.com/redis/redis",
+  "maintainers": [],
+  "repository": [
+    "github:redis/redis"
+  ],
+  "versions": [
+    "8.8.0"
+  ],
+  "yanked_versions": {}
+}
