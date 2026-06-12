@@ -35,7 +35,7 @@ SCHEMAS = ROOT / "tools" / "schemas"
 
 GATEWAY_ENV = {
     "ANTHROPIC_API_KEY": "implicit",
-    "ANTHROPIC_BASE_URL": "https://llm.int.exe.xyz",
+    "ANTHROPIC_BASE_URL": "http://169.254.169.254/gateway/llm/anthropic",
 }
 JUDGE_MODEL = "claude-sonnet-4-6"
 PORTER_MODEL = "claude-haiku-4-5-20251001"
