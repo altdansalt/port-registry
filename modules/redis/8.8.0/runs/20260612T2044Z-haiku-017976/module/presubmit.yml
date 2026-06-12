@@ -1,0 +1,12 @@
+matrix:
+  platform: ["ubuntu2404"]
+tasks:
+  validate_port:
+    name: "port-registry validation"
+    platform: ubuntu2404
+    build_targets:
+      - "//:existing_full_build"
+    test_targets:
+      - "//:existing_tests"
+      - "//:build_parity"
+      - "//:bazel_tests"

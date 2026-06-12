@@ -1,0 +1,12 @@
+Computing main repo mapping: 
+Loading: 
+Loading: 0 packages loaded
+ERROR: Traceback (most recent call last):
+	File "/home/exedev/port-registry/work/redis/8.8.0/20260612T2044Z-haiku-017976/validate/BUILD.bazel", line 17, column 16, in <toplevel>
+		srcs = glob(
+Error in glob: glob pattern 'src/**/*.c' didn't match anything, but allow_empty is set to False (the default value of allow_empty can be set with --incompatible_disallow_empty_glob).
+ERROR: no such target '//:build_parity': target 'build_parity' not declared in package '' defined by /home/exedev/port-registry/work/redis/8.8.0/20260612T2044Z-haiku-017976/validate/BUILD.bazel
+INFO: Elapsed time: 0.105s
+INFO: 0 processes.
+ERROR: Build did NOT complete successfully
+ERROR: Couldn't start the build. Unable to run tests

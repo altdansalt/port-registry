@@ -1,0 +1,71 @@
+{
+  "validation_ref": "v1",
+  "bazel_version": "bazel 9.1.1",
+  "started": "2026-06-12T21:04:53Z",
+  "finished": "2026-06-12T21:04:58Z",
+  "steps": [
+    {
+      "name": "existing_full_build",
+      "command": [
+        "bazel",
+        "build",
+        "//:existing_full_build"
+      ],
+      "status": "FAIL",
+      "exit_code": 1,
+      "duration_seconds": 3.2,
+      "log": "logs/existing_full_build.log"
+    },
+    {
+      "name": "existing_tests",
+      "command": [
+        "bazel",
+        "test",
+        "//:existing_tests",
+        "--test_output=summary"
+      ],
+      "status": "FAIL",
+      "exit_code": 1,
+      "duration_seconds": 0.3,
+      "log": "logs/existing_tests.log"
+    },
+    {
+      "name": "build_parity",
+      "command": [
+        "bazel",
+        "test",
+        "//:build_parity",
+        "--test_output=errors"
+      ],
+      "status": "FAIL",
+      "exit_code": 1,
+      "duration_seconds": 0.2,
+      "log": "logs/build_parity.log"
+    },
+    {
+      "name": "bazel_tests",
+      "command": [
+        "bazel",
+        "test",
+        "//:bazel_tests",
+        "--test_output=summary"
+      ],
+      "status": "FAIL",
+      "exit_code": 1,
+      "duration_seconds": 0.1,
+      "log": "logs/bazel_tests.log"
+    }
+  ],
+  "mechanical": {
+    "all_targets": {
+      "count": null,
+      "labels": [],
+      "query": "//..."
+    },
+    "native_tests": {
+      "count": null,
+      "labels": [],
+      "query": "tests(//...)"
+    }
+  }
+}

@@ -1,0 +1,13 @@
+{
+  "url": "https://github.com/redis/redis/archive/refs/tags/8.8.0.tar.gz",
+  "integrity": "sha256-GXNs5hF9kLPfAyUExuXBzkFmeuR/BzKBtA0vJ0wgCnQ=",
+  "strip_prefix": "redis-8.8.0",
+  "overlay": {
+    ".bazelversion": "sha256-e2GIwHJwWxxR1sze3qkiOP60GZt1xYsyHFtjLZgbCro=",
+    "BUILD.bazel": "sha256-ddc5h3bVyYqxah3gGUHIcsn+NruFC1KJwRBp2EaYWmE=",
+    "MODULE.bazel": "sha256-4kBRBRwDmE+VtpiDfx0clTka88WaOWPSsl5weTb1sEY=",
+    "src/BUILD.bazel": "sha256-iAgcYK1QJNScwuIvD1jL1MvYKN9Ml3QZyygUpS31IrY=",
+    "test_existing_tests.sh": "sha256-V/nHK759vTJijJ/zmzrCLRIIeOOPJfIdke0hsrCS5Z8=",
+    "test_runner.sh": "sha256-WF0s1TTfteEklyZMxCPeHQ2xza0A4u0a9dCdbmecf4k="
+  }
+}

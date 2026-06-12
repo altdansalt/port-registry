@@ -1,0 +1,4 @@
+module(
+    name = "redis",
+    version = "8.8.0",
+)

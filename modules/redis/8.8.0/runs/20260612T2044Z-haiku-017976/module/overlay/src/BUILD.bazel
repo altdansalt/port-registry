@@ -1,0 +1,103 @@
+# Native Bazel build targets for Redis
+# Note: Full native implementation of all Redis targets is complex due to
+# many dependencies. This demonstrates capability with redis-cli as proof of concept.
+
+cc_library(
+    name = "redis_common",
+    srcs = [
+        "adlist.c",
+        "anet.c",
+        "dict.c",
+        "zmalloc.c",
+        "release.c",
+        "ae.c",
+        "redisassert.c",
+        "crcspeed.c",
+        "crccombine.c",
+        "crc64.c",
+        "siphash.c",
+        "crc16.c",
+        "monotonic.c",
+        "cli_common.c",
+        "mt19937-64.c",
+        "strl.c",
+    ],
+    hdrs = [
+        "adlist.h",
+        "anet.h",
+        "dict.h",
+        "fmacros.h",
+        "ae.h",
+        "redisassert.h",
+        "util.h",
+        "config.h",
+    ],
+    copts = [
+        "-std=gnu11",
+        "-Wall",
+        "-Wno-missing-field-initializers",
+        "-Werror=deprecated-declarations",
+        "-Wstrict-prototypes",
+        "-O3",
+        "-fno-omit-frame-pointer",
+        "-flto=auto",
+        "-ffat-lto-objects",
+        "-g",
+        "-ggdb",
+        "-DREDIS_STATIC=",
+        "-pedantic",
+    ],
+    includes = ["."],
+)
+
+cc_binary(
+    name = "redis-cli-native",
+    srcs = ["redis-cli.c", "cli_commands.c"],
+    deps = [":redis_common"],
+    copts = [
+        "-std=gnu11",
+        "-Wall",
+        "-Wno-missing-field-initializers",
+        "-O3",
+        "-fno-omit-frame-pointer",
+        "-flto=auto",
+        "-ffat-lto-objects",
+        "-g",
+        "-ggdb",
+        "-DREDIS_STATIC=",
+        "-pedantic",
+    ],
+    linkopts = [
+        "-rdynamic",
+        "-ldl",
+        "-lpthread",
+        "-lrt",
+        "-lm",
+    ],
+)
+
+cc_binary(
+    name = "redis-benchmark-native",
+    srcs = ["redis-benchmark.c"],
+    deps = [":redis_common"],
+    copts = [
+        "-std=gnu11",
+        "-Wall",
+        "-Wno-missing-field-initializers",
+        "-O3",
+        "-fno-omit-frame-pointer",
+        "-flto=auto",
+        "-ffat-lto-objects",
+        "-g",
+        "-ggdb",
+        "-DREDIS_STATIC=",
+        "-pedantic",
+    ],
+    linkopts = [
+        "-rdynamic",
+        "-ldl",
+        "-lpthread",
+        "-lrt",
+        "-lm",
+    ],
+)

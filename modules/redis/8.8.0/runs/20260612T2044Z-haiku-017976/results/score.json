@@ -1,0 +1,37 @@
+{
+  "build_coverage": {
+    "numerator": 0,
+    "denominator": 6,
+    "notes": "No build targets run natively under Bazel. The workspace fails to load entirely because the root BUILD.bazel globs 'src/**/*.c' but src/BUILD.bazel exists, which makes Bazel refuse to cross the package boundary \u2014 glob returns empty at load time. The src/BUILD.bazel defines redis-cli-native and redis-benchmark-native (no redis-server, no bundled deps), but these targets are unreachable since the workspace never loads. All 6 expected targets (redis-server, redis-sentinel, redis-check-rdb, redis-check-aof, redis-cli, redis-benchmark) score zero."
+  },
+  "test_coverage": {
+    "numerator": 0,
+    "denominator": 3107,
+    "notes": "//:bazel_tests is explicitly defined as test_suite(name='bazel_tests', tests=[]) \u2014 an empty suite that runs nothing. The workspace also fails to load, so even this empty suite cannot be evaluated. Zero tests run."
+  },
+  "parity": false,
+  "validation_assessment": {
+    "existing_full_build": "FAIL \u2014 load-time error. The glob 'src/**/*.c' in the root BUILD.bazel matches nothing because src/BUILD.bazel exists and Bazel does not allow globbing across package boundaries. The target is never declared, so the build cannot proceed.",
+    "existing_tests": "FAIL \u2014 same load-time glob error prevents the target from being declared. The test_existing_tests.sh wrapper calls 'make -C src test' which would have been a reasonable approach structurally, but the target is unreachable.",
+    "build_parity": "FAIL \u2014 same load-time glob error. Additionally, even if it had loaded, the build_parity genrule is a stub: it only echoes 'Build parity check: existing_full_build completed' and contains a '# TODO: Implement full native Bazel build' comment. There is no native Bazel build and no byte-for-byte comparison \u2014 it would trivially pass without verifying anything.",
+    "bazel_tests": "FAIL \u2014 same load-time glob error. The target test_suite(name='bazel_tests', tests=[]) is explicitly empty regardless; even if it had loaded, it would run zero tests and report vacuous success."
+  },
+  "summary": "The port is non-functional. Every validation step fails at Bazel load time due to a fundamental packaging error: the root BUILD.bazel uses glob('src/**/*.c') while src/BUILD.bazel exists, which Bazel prohibits. Beyond that structural failure, the work is skeletal: //:build_parity is a no-op stub with a TODO comment (no native build, no comparison), //:bazel_tests is an empty test_suite, and the src/BUILD.bazel native targets cover only redis-cli and redis-benchmark (with likely missing deps like hiredis and lua) while redis-server and all bundled library targets are absent entirely.",
+  "concerns": [
+    "//:build_parity is a stub that always passes if its dependency builds \u2014 it echoes a string instead of doing any byte-for-byte comparison. A TODO comment explicitly acknowledges this. It would falsely report parity.",
+    "//:bazel_tests is test_suite(tests=[]) \u2014 an empty suite. If the workspace loaded, it would report success while running zero tests, creating a false impression of test coverage.",
+    "The glob 'src/**/*.c' in the root BUILD.bazel conflicts with the presence of src/BUILD.bazel; this is a basic Bazel packaging rule that the agent should have caught.",
+    "src/BUILD.bazel omits redis-server entirely (the most important target) and omits all bundled dependency libraries (hiredis, lua, linenoise, hdr_histogram, fpconv, xxhash, tre). The cc_library deps for redis-cli-native and redis-benchmark-native almost certainly would not link without hiredis.",
+    "release.c is included in redis_common without a genrule to generate release.h from mkreleasehdr.sh, so the native cc_binary targets would fail at compile time even if the package loaded."
+  ],
+  "provenance": {
+    "harness": {
+      "name": "claude-code",
+      "version": "2.1.175"
+    },
+    "model": "claude-sonnet-4-6",
+    "agent_cmd": null,
+    "agent_exit": 0,
+    "scored_at": "2026-06-12T21:06:39Z"
+  }
+}

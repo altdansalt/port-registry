@@ -1,0 +1,55 @@
+{
+  "run_id": "20260612T2044Z-haiku-017976",
+  "module": "redis",
+  "version": "8.8.0",
+  "harness": {
+    "name": "claude-code",
+    "version": "2.1.175"
+  },
+  "model": "claude-haiku-4-5-20251001",
+  "port_registry_commit": "d4cd40fe57e85d47c07fc9618ff495ef6bd404cc",
+  "port_registry_dirty": false,
+  "expectations_ref": "v1",
+  "validation_ref": "v1",
+  "started": "2026-06-12T20:44:09Z",
+  "finished": "2026-06-12T21:04:53Z",
+  "agent_exit": 0,
+  "commits": [
+    {
+      "sha": "d5d0bd9b8c78885d4be57e42755fe79bb25ba333",
+      "subject": "Update .gitignore to exclude build artifacts"
+    },
+    {
+      "sha": "6ed7a19c9f55237812051f931eee88838853739b",
+      "subject": "Add redis-benchmark native Bazel target"
+    },
+    {
+      "sha": "f3d5e5934faed594d28f87f1730898689428c1df",
+      "subject": "Improve native Bazel build targets"
+    },
+    {
+      "sha": "1e21d57669b906e254635c946589552ac85ea4e3",
+      "subject": "Add native Bazel targets (proof of concept)"
+    },
+    {
+      "sha": "b3b639bfe60fcae98d94909d5afa6c3255fb9fa9",
+      "subject": "Implement basic test targets"
+    },
+    {
+      "sha": "1f41b2ef34a3e3a1dcc9aee362dbaf2de483ecf3",
+      "subject": "Add Bazel build infrastructure"
+    }
+  ],
+  "stash_created": false,
+  "validation_summary": {
+    "existing_full_build": "FAIL",
+    "existing_tests": "FAIL",
+    "build_parity": "FAIL",
+    "bazel_tests": "FAIL"
+  },
+  "score_summary": {
+    "build_coverage": "0/6",
+    "test_coverage": "0/3107",
+    "parity": false
+  }
+}
