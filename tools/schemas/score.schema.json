@@ -1,0 +1,47 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Run score",
+  "description": "Judge-produced score for a porting run, grounded in mechanical counts from validation.",
+  "type": "object",
+  "required": ["build_coverage", "test_coverage", "parity", "summary"],
+  "properties": {
+    "build_coverage": {
+      "type": "object",
+      "required": ["numerator", "denominator"],
+      "properties": {
+        "numerator": { "type": "integer", "description": "Existing build targets that build natively under Bazel" },
+        "denominator": { "type": "integer", "description": "From expectations scoring.build_denominator" },
+        "notes": { "type": "string" }
+      }
+    },
+    "test_coverage": {
+      "type": "object",
+      "required": ["numerator", "denominator"],
+      "properties": {
+        "numerator": { "type": "integer", "description": "Existing tests that run under //:bazel_tests" },
+        "denominator": { "type": "integer", "description": "From expectations scoring.test_denominator" },
+        "notes": { "type": "string" }
+      }
+    },
+    "parity": {
+      "type": "boolean",
+      "description": "Did //:build_parity pass (primary outputs byte-for-byte identical)?"
+    },
+    "validation_assessment": {
+      "type": "object",
+      "description": "Judge's read of each validation step result",
+      "properties": {
+        "existing_full_build": { "type": "string" },
+        "existing_tests": { "type": "string" },
+        "build_parity": { "type": "string" },
+        "bazel_tests": { "type": "string" }
+      }
+    },
+    "summary": { "type": "string", "description": "Qualitative assessment of the port" },
+    "concerns": {
+      "type": "array",
+      "items": { "type": "string" },
+      "description": "Cheating, shortcuts, or fragility the judge noticed (e.g. trivial targets that always pass, tests silently skipped)"
+    }
+  }
+}

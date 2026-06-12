@@ -1,0 +1,823 @@
+#!/usr/bin/env python3
+"""port-registry orchestration loop.
+
+A Bazel-registry-shaped benchmark: judge agents write structured expectations
+for a module version, porting agents add a Bazel build alongside the existing
+build system, and every attempt is recorded as an immutable run under
+modules/<name>/<version>/runs/<run_id>/.
+
+Stdlib only. See tools/schemas/ for the data contracts.
+"""
+
+import argparse
+import base64
+import gzip
+import hashlib
+import json
+import os
+import re
+import secrets
+import shutil
+import string
+import subprocess
+import sys
+import tarfile
+import time
+import urllib.request
+from pathlib import Path
+
+ROOT = Path(__file__).resolve().parent.parent
+MODULES = ROOT / "modules"
+WORK = ROOT / "work"
+CACHE = WORK / "cache"
+PROMPTS = ROOT / "tools" / "prompts"
+SCHEMAS = ROOT / "tools" / "schemas"
+
+GATEWAY_ENV = {
+    "ANTHROPIC_API_KEY": "implicit",
+    "ANTHROPIC_BASE_URL": "https://llm.int.exe.xyz",
+}
+JUDGE_MODEL = "claude-sonnet-4-6"
+PORTER_MODEL = "claude-haiku-4-5-20251001"
+DEFAULT_BAZEL_VERSION = "9.1.1"
+HARNESS_NAME = "claude-code"
+BAZEL_STARTUP = ["--max_idle_secs=15"]
+
+
+# ---------------------------------------------------------------- utilities
+
+def die(msg):
+    print(f"portreg: error: {msg}", file=sys.stderr)
+    sys.exit(1)
+
+
+def now_iso():
+    return time.strftime("%Y-%m-%dT%H:%M:%SZ", time.gmtime())
+
+
+def readj(path):
+    with open(path) as f:
+        return json.load(f)
+
+
+def writej(path, obj):
+    Path(path).parent.mkdir(parents=True, exist_ok=True)
+    with open(path, "w") as f:
+        json.dump(obj, f, indent=2, sort_keys=False)
+        f.write("\n")
+
+
+def sri(path):
+    h = hashlib.sha256(Path(path).read_bytes()).digest()
+    return "sha256-" + base64.b64encode(h).decode()
+
+
+def sh(cmd, cwd=None, env=None, timeout=None, capture=True):
+    """Run a command; return (exit_code, stdout_text). exit -1 on timeout."""
+    try:
+        p = subprocess.run(
+            cmd, cwd=cwd, env=env, timeout=timeout,
+            stdout=subprocess.PIPE if capture else None,
+            stderr=subprocess.STDOUT if capture else None)
+        return p.returncode, (p.stdout.decode(errors="replace") if capture and p.stdout else "")
+    except subprocess.TimeoutExpired as e:
+        out = e.stdout.decode(errors="replace") if e.stdout else ""
+        return -1, out
+
+
+def git(args, cwd, check=True):
+    code, out = sh(["git"] + args, cwd=cwd)
+    if check and code != 0:
+        die(f"git {' '.join(args)} failed in {cwd}:\n{out}")
+    return out
+
+
+def render_prompt(name, **vars):
+    text = (PROMPTS / name).read_text()
+    return string.Template(text).safe_substitute(**vars)
+
+
+def harness_version():
+    code, out = sh(["claude", "--version"])
+    if code != 0:
+        return "unknown"
+    return out.strip().split()[0]
+
+
+def registry_commit():
+    code, out = sh(["git", "rev-parse", "HEAD"], cwd=ROOT)
+    commit = out.strip() if code == 0 else "UNBORN"
+    _, status = sh(["git", "status", "--porcelain"], cwd=ROOT)
+    return commit, bool(status.strip())
+
+
+def gzip_file(path):
+    path = Path(path)
+    if not path.exists():
+        return None
+    gz = path.with_suffix(path.suffix + ".gz")
+    with open(path, "rb") as fin, gzip.open(gz, "wb") as fout:
+        shutil.copyfileobj(fin, fout)
+    path.unlink()
+    return gz
+
+
+# ----------------------------------------------------- schema-lite validation
+
+def validate_schema(obj, schema, path="$"):
+    """Minimal JSON-schema checker: type, required, properties, items, enum."""
+    errs = []
+    t = schema.get("type")
+    typemap = {"object": dict, "array": list, "string": str,
+               "integer": int, "number": (int, float), "boolean": bool}
+    if t and not isinstance(obj, typemap[t]):
+        return [f"{path}: expected {t}, got {type(obj).__name__}"]
+    if t == "integer" and isinstance(obj, bool):
+        return [f"{path}: expected integer, got boolean"]
+    if "enum" in schema and obj not in schema["enum"]:
+        errs.append(f"{path}: {obj!r} not in {schema['enum']}")
+    if t == "object":
+        for key in schema.get("required", []):
+            if key not in obj:
+                errs.append(f"{path}: missing required key {key!r}")
+        for key, sub in schema.get("properties", {}).items():
+            if key in obj:
+                errs.extend(validate_schema(obj[key], sub, f"{path}.{key}"))
+    if t == "array" and "items" in schema:
+        for i, item in enumerate(obj):
+            errs.extend(validate_schema(item, schema["items"], f"{path}[{i}]"))
+    return errs
+
+
+def check_against_schema(obj, schema_name, what):
+    schema = readj(SCHEMAS / schema_name)
+    errs = validate_schema(obj, schema)
+    if errs:
+        die(f"{what} does not conform to {schema_name}:\n  " + "\n  ".join(errs))
+
+
+# -------------------------------------------------------- archive handling
+
+def module_dir(name):
+    return MODULES / name
+
+
+def version_dir(name, version):
+    return MODULES / name / version
+
+
+def fetch_archive(name, version):
+    """Download (cached) and verify the upstream archive; return tar path."""
+    src = readj(version_dir(name, version) / "source.json")
+    CACHE.mkdir(parents=True, exist_ok=True)
+    fname = re.sub(r"[^A-Za-z0-9._-]", "_", f"{name}-{version}-" + src["url"].rsplit("/", 1)[-1])
+    tar = CACHE / fname
+    if not tar.exists():
+        print(f"  fetching {src['url']}")
+        tmp = tar.with_suffix(".tmp")
+        urllib.request.urlretrieve(src["url"], tmp)
+        tmp.rename(tar)
+    if sri(tar) != src["integrity"]:
+        die(f"integrity mismatch for {tar}: expected {src['integrity']}, got {sri(tar)}")
+    return tar, src
+
+
+def extract_tree(name, version, dest):
+    """Extract the upstream archive (strip_prefix applied) into dest."""
+    tar, src = fetch_archive(name, version)
+    dest = Path(dest)
+    if dest.exists():
+        shutil.rmtree(dest)
+    dest.mkdir(parents=True)
+    prefix = src.get("strip_prefix", "")
+    with tarfile.open(tar) as tf:
+        members = []
+        for m in tf.getmembers():
+            if prefix:
+                if m.name == prefix:
+                    continue
+                if not m.name.startswith(prefix + "/"):
+                    continue
+                m.name = m.name[len(prefix) + 1:]
+            members.append(m)
+        tf.extractall(dest, members=members, filter="data")
+    return dest, src
+
+
+def materialize_module(name, version, run_dir, dest):
+    """Reconstruct the ported tree exactly as the run's module/ records it:
+    upstream archive + patches + overlay. This is what validation runs on."""
+    extract_tree(name, version, dest)
+    mod = Path(run_dir) / "module"
+    patch = mod / "patches" / "port.patch"
+    if patch.exists() and patch.stat().st_size > 0:
+        git(["init", "-q"], cwd=dest)
+        code, out = sh(["git", "apply", "-p1", str(patch)], cwd=dest)
+        shutil.rmtree(dest / ".git")
+        if code != 0:
+            die(f"failed to apply {patch}:\n{out}")
+    overlay = mod / "overlay"
+    if overlay.exists():
+        for f in sorted(overlay.rglob("*")):
+            if f.is_file():
+                rel = f.relative_to(overlay)
+                target = dest / rel
+                target.parent.mkdir(parents=True, exist_ok=True)
+                shutil.copy2(f, target)
+    return dest
+
+
+# ------------------------------------------------------------ agent runner
+
+def run_agent(prompt, cwd, model, trace_path, timeout, agent_cmd=None, extra_env=None):
+    """Run a headless agent; stream-json trace lands at trace_path (.jsonl),
+    gzipped afterward. Returns (exit_code, gz_path)."""
+    env = os.environ.copy()
+    env.update(GATEWAY_ENV)
+    for k in list(env):
+        if k.startswith("CLAUDE") or k == "CLAUDECODE" or k == "AI_AGENT":
+            env.pop(k)
+    if extra_env:
+        env.update(extra_env)
+    if agent_cmd:
+        cmd = ["bash", "-c", agent_cmd]
+    else:
+        cmd = ["claude", "-p", "--model", model, "--output-format", "stream-json",
+               "--verbose", "--dangerously-skip-permissions"]
+    trace_path = Path(trace_path)
+    trace_path.parent.mkdir(parents=True, exist_ok=True)
+    with open(trace_path, "wb") as out:
+        p = subprocess.Popen(cmd, cwd=cwd, env=env, stdin=subprocess.PIPE,
+                             stdout=out, stderr=subprocess.STDOUT,
+                             start_new_session=True)
+        try:
+            p.communicate(prompt.encode(), timeout=timeout)
+            code = p.returncode
+        except subprocess.TimeoutExpired:
+            os.killpg(os.getpgid(p.pid), 15)
+            time.sleep(5)
+            try:
+                os.killpg(os.getpgid(p.pid), 9)
+            except ProcessLookupError:
+                pass
+            p.wait()
+            code = -1
+    return code, gzip_file(trace_path)
+
+
+def latest_ref(base, prefix="v"):
+    """Latest vN directory under base, or None."""
+    if not base.exists():
+        return None
+    versions = sorted(
+        (int(d.name[1:]), d.name) for d in base.iterdir()
+        if d.is_dir() and re.fullmatch(rf"{prefix}\d+", d.name))
+    return versions[-1][1] if versions else None
+
+
+def resolve_ref(name, kind, requested):
+    base = module_dir(name) / kind
+    ref = requested or latest_ref(base)
+    if not ref or not (base / ref).is_dir():
+        die(f"no {kind} found for {name}" + (f" (requested {requested})" if requested else
+            f"; run 'portreg judge {name} <version>' first" if kind == "expectations" else ""))
+    return ref
+
+
+# -------------------------------------------------------------- add-module
+
+def cmd_add_module(args):
+    url = args.url
+    tmp = Path(WORK / "tmp-download")
+    tmp.parent.mkdir(parents=True, exist_ok=True)
+    print(f"fetching {url}")
+    urllib.request.urlretrieve(url, tmp)
+    integrity = sri(tmp)
+    strip_prefix = args.strip_prefix
+    if strip_prefix is None:
+        with tarfile.open(tmp) as tf:
+            first = tf.getmembers()[0].name
+        strip_prefix = first.split("/")[0]
+        print(f"detected strip_prefix: {strip_prefix}")
+
+    vdir = version_dir(args.name, args.version)
+    writej(vdir / "source.json", {
+        "url": url,
+        "integrity": integrity,
+        "strip_prefix": strip_prefix,
+    })
+
+    meta_path = module_dir(args.name) / "metadata.json"
+    meta = readj(meta_path) if meta_path.exists() else {
+        "homepage": "", "maintainers": [], "repository": [],
+        "versions": [], "yanked_versions": {},
+    }
+    m = re.match(r"https://github\.com/([^/]+/[^/]+)/", url)
+    if m and not meta["repository"]:
+        meta["repository"] = ["github:" + m.group(1)]
+        meta["homepage"] = "https://github.com/" + m.group(1)
+    if args.version not in meta["versions"]:
+        meta["versions"] = sorted(set(meta["versions"]) | {args.version})
+    writej(meta_path, meta)
+
+    # Seed validation/v1 with the standard four steps if the module has none.
+    val_base = module_dir(args.name) / "validation"
+    if latest_ref(val_base) is None:
+        writej(val_base / "v1" / "validation.json", {
+            "bazel_version": DEFAULT_BAZEL_VERSION,
+            "steps": [
+                {"name": "existing_full_build",
+                 "command": ["bazel", "build", "//:existing_full_build"],
+                 "timeout_seconds": 2400, "informational": False},
+                {"name": "existing_tests",
+                 "command": ["bazel", "test", "//:existing_tests", "--test_output=summary"],
+                 "timeout_seconds": 3600, "informational": False},
+                {"name": "build_parity",
+                 "command": ["bazel", "test", "//:build_parity", "--test_output=errors"],
+                 "timeout_seconds": 2400, "informational": True},
+                {"name": "bazel_tests",
+                 "command": ["bazel", "test", "//:bazel_tests", "--test_output=summary"],
+                 "timeout_seconds": 3600, "informational": False},
+            ],
+            "scoring_queries": {
+                "all_targets": "//...",
+                "native_tests": "tests(//...)",
+            },
+        })
+        print(f"seeded {val_base / 'v1' / 'validation.json'}")
+
+    # Cache the archive under its canonical name and verify round-trip.
+    CACHE.mkdir(parents=True, exist_ok=True)
+    fname = re.sub(r"[^A-Za-z0-9._-]", "_",
+                   f"{args.name}-{args.version}-" + url.rsplit("/", 1)[-1])
+    shutil.move(tmp, CACHE / fname)
+    print(f"added {args.name}@{args.version} (integrity {integrity})")
+
+
+# -------------------------------------------------------------------- judge
+
+def cmd_judge(args):
+    name, version = args.name, args.version
+    vdir = version_dir(name, version)
+    if not (vdir / "source.json").exists():
+        die(f"unknown module version {name}@{version}; run add-module first")
+
+    exp_base = module_dir(name) / "expectations"
+    prev = latest_ref(exp_base)
+    ref = f"v{int(prev[1:]) + 1}" if prev else "v1"
+
+    workdir = WORK / name / version / f"judge-{time.strftime('%Y%m%dT%H%M%SZ', time.gmtime())}"
+    src = workdir / "src"
+    print(f"materializing {name}@{version} into {src}")
+    extract_tree(name, version, src)
+
+    out_path = workdir / "expectations.json"
+    schema_text = (SCHEMAS / "expectations.schema.json").read_text()
+    prompt = render_prompt("judge-expectations.md", MODULE=name, VERSION=version,
+                           OUT_PATH=str(out_path), SCHEMA=schema_text)
+
+    commit, dirty = registry_commit()
+    started = now_iso()
+    print(f"running judge ({args.model}) ...")
+    code, trace_gz = run_agent(
+        prompt, cwd=src, model=args.model, trace_path=workdir / "trace.jsonl",
+        timeout=args.timeout, agent_cmd=args.agent_cmd,
+        extra_env={"PORTREG_OUT_PATH": str(out_path),
+                   "PORTREG_MODULE": name, "PORTREG_VERSION": version})
+    finished = now_iso()
+    if not out_path.exists():
+        die(f"judge exited {code} without writing {out_path}; trace: {trace_gz}")
+
+    expectations = readj(out_path)
+    check_against_schema(expectations, "expectations.schema.json", "judge output")
+
+    dest = exp_base / ref
+    dest.mkdir(parents=True)
+    writej(dest / "expectations.json", expectations)
+    (dest / "prompt.md").write_text(prompt)
+    if trace_gz:
+        shutil.move(trace_gz, dest / "trace.jsonl.gz")
+    writej(dest / "judge.json", {
+        "harness": {"name": HARNESS_NAME, "version": harness_version()},
+        "model": args.model if not args.agent_cmd else None,
+        "agent_cmd": args.agent_cmd,
+        "agent_exit": code,
+        "port_registry_commit": commit,
+        "port_registry_dirty": dirty,
+        "started": started,
+        "finished": finished,
+    })
+    print(f"expectations written: {dest}")
+
+
+# --------------------------------------------------------------------- port
+
+def model_short(model, agent_cmd):
+    if agent_cmd:
+        return "fake"
+    for tag in ("haiku", "sonnet", "opus", "fable"):
+        if tag in model:
+            return tag
+    return "model"
+
+
+def cmd_port(args):
+    name, version = args.name, args.version
+    vdir = version_dir(name, version)
+    if not (vdir / "source.json").exists():
+        die(f"unknown module version {name}@{version}; run add-module first")
+
+    exp_ref = resolve_ref(name, "expectations", args.expectations)
+    val_ref = resolve_ref(name, "validation", args.validation)
+    expectations = readj(module_dir(name) / "expectations" / exp_ref / "expectations.json")
+
+    run_id = (time.strftime("%Y%m%dT%H%MZ", time.gmtime())
+              + f"-{model_short(args.model, args.agent_cmd)}-{secrets.token_hex(3)}")
+    run_dir = vdir / "runs" / run_id
+    run_dir.mkdir(parents=True)
+    workdir = WORK / name / version / run_id
+    src = workdir / "src"
+
+    print(f"run {run_id}: materializing {name}@{version}")
+    _, source = extract_tree(name, version, src)
+    (src / ".gitignore").write_text("bazel-*\n")
+    git(["init", "-q"], cwd=src)
+    git(["add", "-A"], cwd=src)
+    git(["-c", "user.name=port-registry", "-c", "user.email=portreg@local",
+         "commit", "-q", "-m", f"baseline: {name} {version}"], cwd=src)
+    git(["tag", "baseline"], cwd=src)
+
+    prompt = render_prompt("porter.md", MODULE=name, VERSION=version,
+                           BAZEL_VERSION=DEFAULT_BAZEL_VERSION,
+                           EXPECTATIONS=json.dumps(expectations, indent=2))
+    commit, dirty = registry_commit()
+    started = now_iso()
+    print(f"running porter ({args.agent_cmd or args.model}), timeout {args.timeout}s ...")
+    agent_exit, trace_gz = run_agent(
+        prompt, cwd=src, model=args.model, trace_path=workdir / "trace.jsonl",
+        timeout=args.timeout, agent_cmd=args.agent_cmd,
+        extra_env={"PORTREG_MODULE": name, "PORTREG_VERSION": version,
+                   "USE_BAZEL_VERSION": DEFAULT_BAZEL_VERSION})
+    finished = now_iso()
+    print(f"porter exited {agent_exit}")
+    if trace_gz:
+        shutil.move(trace_gz, run_dir / "trace.jsonl.gz")
+
+    # Anything uncommitted is stashed (recorded, but excluded from the output).
+    _, status = sh(["git", "status", "--porcelain"], cwd=src)
+    stash_created = bool(status.strip())
+    if stash_created:
+        print("working tree dirty; stashing leftovers")
+        git(["stash", "-u"], cwd=src, check=False)
+
+    log = git(["log", "--format=%H%x09%s", "baseline..HEAD"], cwd=src, check=False)
+    commits = [{"sha": l.split("\t")[0], "subject": l.split("\t", 1)[1]}
+               for l in log.strip().splitlines() if l.strip()]
+
+    # Extract the output module: added files -> overlay/, modified/deleted -> patch.
+    diff = git(["diff", "--no-renames", "--name-status", "baseline", "HEAD"], cwd=src, check=False)
+    added, changed = [], []
+    for line in diff.strip().splitlines():
+        st, path = line.split("\t", 1)
+        if path == ".gitignore":
+            continue  # injected by the loop, not part of the port
+        (added if st == "A" else changed).append(path)
+
+    mod = run_dir / "module"
+    overlay = mod / "overlay"
+    overlay_map = {}
+    for rel in added:
+        f = src / rel
+        if not f.is_file():
+            continue
+        target = overlay / rel
+        target.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(f, target)
+        overlay_map[rel] = sri(target)
+    patches = {}
+    if changed:
+        patch_text = git(["diff", "--no-renames", "baseline", "HEAD", "--"] + changed,
+                         cwd=src, check=False)
+        patch_path = mod / "patches" / "port.patch"
+        patch_path.parent.mkdir(parents=True, exist_ok=True)
+        patch_path.write_text(patch_text)
+        patches["port.patch"] = sri(patch_path)
+
+    if (src / "MODULE.bazel").exists():
+        mod.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(src / "MODULE.bazel", mod / "MODULE.bazel")
+    mod_source = {
+        "url": source["url"],
+        "integrity": source["integrity"],
+        "strip_prefix": source.get("strip_prefix", ""),
+        "overlay": overlay_map,
+    }
+    if patches:
+        mod_source["patches"] = patches
+        mod_source["patch_strip"] = 1
+    writej(mod / "source.json", mod_source)
+    (mod / "presubmit.yml").write_text(
+        'matrix:\n  platform: ["ubuntu2404"]\n'
+        "tasks:\n  validate_port:\n"
+        '    name: "port-registry validation"\n'
+        "    platform: ubuntu2404\n"
+        "    build_targets:\n"
+        '      - "//:existing_full_build"\n'
+        "    test_targets:\n"
+        '      - "//:existing_tests"\n'
+        '      - "//:build_parity"\n'
+        '      - "//:bazel_tests"\n')
+
+    run_record = {
+        "run_id": run_id,
+        "module": name,
+        "version": version,
+        "harness": {"name": HARNESS_NAME, "version": harness_version()},
+        "model": args.model if not args.agent_cmd else "none",
+        "port_registry_commit": commit,
+        "port_registry_dirty": dirty,
+        "expectations_ref": exp_ref,
+        "validation_ref": val_ref,
+        "started": started,
+        "finished": finished,
+        "agent_exit": agent_exit,
+        "commits": commits,
+        "stash_created": stash_created,
+    }
+    if args.agent_cmd:
+        run_record["agent_cmd"] = args.agent_cmd
+    writej(run_dir / "run.json", run_record)
+    print(f"run recorded: {run_dir} ({len(commits)} commits, "
+          f"{len(overlay_map)} overlay files, {len(patches)} patches)")
+    return run_id
+
+
+def cmd_port_and_more(args):
+    run_id = cmd_port(args)
+    args.run_id = run_id
+    if not args.no_validate:
+        cmd_validate(args)
+        if not args.no_score:
+            cmd_score(args)
+
+
+# ----------------------------------------------------------------- validate
+
+def run_paths(name, version, run_id):
+    run_dir = version_dir(name, version) / "runs" / run_id
+    if not (run_dir / "run.json").exists():
+        die(f"no such run: {name}@{version} {run_id}")
+    return run_dir, WORK / name / version / run_id
+
+
+def bazel_env(tree, val_cfg):
+    env = os.environ.copy()
+    if not (tree / ".bazelversion").exists():
+        env["USE_BAZEL_VERSION"] = val_cfg.get("bazel_version", DEFAULT_BAZEL_VERSION)
+    return env
+
+
+def cmd_validate(args):
+    name, version, run_id = args.name, args.version, args.run_id
+    run_dir, workdir = run_paths(name, version, run_id)
+    run_record = readj(run_dir / "run.json")
+    val_ref = run_record["validation_ref"]
+    val_cfg = readj(module_dir(name) / "validation" / val_ref / "validation.json")
+
+    tree = workdir / "validate"
+    print(f"materializing recorded module artifact into {tree}")
+    materialize_module(name, version, run_dir, tree)
+
+    env = bazel_env(tree, val_cfg)
+    logs = run_dir / "results" / "logs"
+    logs.mkdir(parents=True, exist_ok=True)
+    _, bazel_ver = sh(["bazel", "--version"], cwd=tree, env=env)
+
+    started = now_iso()
+    steps = []
+    for step in val_cfg["steps"]:
+        cmd = step["command"]
+        if cmd[0] == "bazel":
+            cmd = ["bazel"] + BAZEL_STARTUP + cmd[1:]
+        log_rel = f"logs/{step['name']}.log"
+        print(f"  [{step['name']}] {' '.join(step['command'])}")
+        t0 = time.monotonic()
+        with open(run_dir / "results" / log_rel, "wb") as lf:
+            try:
+                p = subprocess.run(cmd, cwd=tree, env=env, stdout=lf,
+                                   stderr=subprocess.STDOUT,
+                                   timeout=step["timeout_seconds"])
+                code = p.returncode
+            except subprocess.TimeoutExpired:
+                code = -1
+        dur = round(time.monotonic() - t0, 1)
+        status = "PASS" if code == 0 else ("TIMEOUT" if code == -1 else "FAIL")
+        print(f"    -> {status} ({dur}s)")
+        steps.append({"name": step["name"], "command": step["command"],
+                      "status": status, "exit_code": code,
+                      "duration_seconds": dur, "log": log_rel})
+
+    mechanical = {}
+    for key, expr in val_cfg.get("scoring_queries", {}).items():
+        code, out = sh(["bazel"] + BAZEL_STARTUP + ["query", expr, "--output=label"],
+                       cwd=tree, env=env, timeout=300)
+        labels = [l for l in out.splitlines() if l.startswith("//")]
+        mechanical[key] = {"count": len(labels) if code == 0 else None,
+                           "labels": labels if code == 0 else [],
+                           "query": expr}
+    for step in steps:
+        text = (run_dir / "results" / step["log"]).read_text(errors="replace")
+        m = re.search(r"Executed (\d+) out of (\d+) tests?", text)
+        if m:
+            mechanical[f"{step['name']}_executed"] = {
+                "executed": int(m.group(1)), "total": int(m.group(2))}
+    sh(["bazel", "shutdown"], cwd=tree, env=env, timeout=60)
+
+    result = {
+        "validation_ref": val_ref,
+        "bazel_version": bazel_ver.strip(),
+        "started": started,
+        "finished": now_iso(),
+        "steps": steps,
+        "mechanical": mechanical,
+    }
+    check_against_schema(result, "validation-result.schema.json", "validation result")
+    writej(run_dir / "results" / "validation.json", result)
+    run_record["validation_summary"] = {s["name"]: s["status"] for s in steps}
+    writej(run_dir / "run.json", run_record)
+    print(f"validation recorded: {run_dir / 'results' / 'validation.json'}")
+
+
+# -------------------------------------------------------------------- score
+
+def cmd_score(args):
+    name, version, run_id = args.name, args.version, args.run_id
+    run_dir, workdir = run_paths(name, version, run_id)
+    run_record = readj(run_dir / "run.json")
+    results_path = run_dir / "results" / "validation.json"
+    if not results_path.exists():
+        die(f"run {run_id} has no validation results; run 'portreg validate' first")
+
+    expectations = readj(module_dir(name) / "expectations"
+                         / run_record["expectations_ref"] / "expectations.json")
+    validation_results = readj(results_path)
+
+    tree = workdir / "validate"
+    if not tree.exists():
+        print("validated tree missing; rematerializing")
+        materialize_module(name, version, run_dir, tree)
+
+    out_path = workdir / "score.json"
+    prompt = render_prompt(
+        "judge-score.md", MODULE=name, VERSION=version,
+        OUT_PATH=str(out_path),
+        SCHEMA=(SCHEMAS / "score.schema.json").read_text(),
+        EXPECTATIONS=json.dumps(expectations, indent=2),
+        VALIDATION_RESULTS=json.dumps(validation_results, indent=2))
+
+    model = getattr(args, "score_model", None) or JUDGE_MODEL
+    print(f"running scoring judge ({args.agent_cmd or model}) ...")
+    code, trace_gz = run_agent(
+        prompt, cwd=tree, model=model, trace_path=workdir / "score-trace.jsonl",
+        timeout=args.score_timeout, agent_cmd=args.agent_cmd,
+        extra_env={"PORTREG_OUT_PATH": str(out_path),
+                   "PORTREG_MODULE": name, "PORTREG_VERSION": version,
+                   "USE_BAZEL_VERSION": DEFAULT_BAZEL_VERSION})
+    if not out_path.exists():
+        die(f"scoring judge exited {code} without writing {out_path}; trace: {trace_gz}")
+    score = readj(out_path)
+    check_against_schema(score, "score.schema.json", "score output")
+
+    writej(run_dir / "results" / "score.json", {
+        **score,
+        "provenance": {
+            "harness": {"name": HARNESS_NAME, "version": harness_version()},
+            "model": model if not args.agent_cmd else None,
+            "agent_cmd": args.agent_cmd,
+            "agent_exit": code,
+            "scored_at": now_iso(),
+        },
+    })
+    if trace_gz:
+        shutil.move(trace_gz, run_dir / "results" / "score-trace.jsonl.gz")
+
+    bc, tc = score["build_coverage"], score["test_coverage"]
+    run_record["score_summary"] = {
+        "build_coverage": f"{bc['numerator']}/{bc['denominator']}",
+        "test_coverage": f"{tc['numerator']}/{tc['denominator']}",
+        "parity": score["parity"],
+    }
+    writej(run_dir / "run.json", run_record)
+    print(f"score recorded: build {run_record['score_summary']['build_coverage']}, "
+          f"test {run_record['score_summary']['test_coverage']}, "
+          f"parity {score['parity']}")
+
+
+# ------------------------------------------------------------- list / show
+
+def cmd_list(args):
+    rows = []
+    for run_json in sorted(MODULES.glob("*/*/runs/*/run.json")):
+        r = readj(run_json)
+        ss = r.get("score_summary", {})
+        vs = r.get("validation_summary", {})
+        rows.append([
+            f"{r['module']}@{r['version']}", r["run_id"], r["model"],
+            r["expectations_ref"] + "/" + r["validation_ref"],
+            " ".join(f"{k}={v[0]}" for k, v in vs.items()) or "-",
+            ss.get("build_coverage", "-"), ss.get("test_coverage", "-"),
+            str(ss.get("parity", "-")),
+        ])
+    if not rows:
+        print("no runs recorded")
+        return
+    headers = ["module", "run", "model", "refs", "validation", "build", "test", "parity"]
+    widths = [max(len(h), *(len(r[i]) for r in rows)) for i, h in enumerate(headers)]
+    print("  ".join(h.ljust(w) for h, w in zip(headers, widths)))
+    for r in rows:
+        print("  ".join(c.ljust(w) for c, w in zip(r, widths)))
+
+
+def cmd_show(args):
+    run_dir, _ = run_paths(args.name, args.version, args.run_id)
+    print(json.dumps(readj(run_dir / "run.json"), indent=2))
+    score = run_dir / "results" / "score.json"
+    if score.exists():
+        print(json.dumps(readj(score), indent=2))
+
+
+# --------------------------------------------------------------------- main
+
+def main():
+    ap = argparse.ArgumentParser(prog="portreg", description=__doc__)
+    sub = ap.add_subparsers(dest="cmd", required=True)
+
+    p = sub.add_parser("add-module", help="register an upstream module version")
+    p.add_argument("name")
+    p.add_argument("version")
+    p.add_argument("--url", required=True)
+    p.add_argument("--strip-prefix", default=None)
+    p.set_defaults(func=cmd_add_module)
+
+    p = sub.add_parser("judge", help="write a new expectations version")
+    p.add_argument("name")
+    p.add_argument("version")
+    p.add_argument("--model", default=JUDGE_MODEL)
+    p.add_argument("--timeout", type=int, default=2400)
+    p.add_argument("--agent-cmd", default=None,
+                   help="run this shell command instead of claude (loop testing)")
+    p.set_defaults(func=cmd_judge)
+
+    def porting_args(p, chain):
+        p.add_argument("name")
+        p.add_argument("version")
+        p.add_argument("--model", default=PORTER_MODEL)
+        p.add_argument("--timeout", type=int, default=3600)
+        p.add_argument("--expectations", default=None, help="expectations ref (default: latest)")
+        p.add_argument("--validation", default=None, help="validation ref (default: latest)")
+        p.add_argument("--agent-cmd", default=None,
+                       help="run this shell command instead of claude (loop testing)")
+        if chain:
+            p.add_argument("--no-validate", action="store_true")
+            p.add_argument("--no-score", action="store_true")
+            p.add_argument("--score-model", default=JUDGE_MODEL)
+            p.add_argument("--score-timeout", type=int, default=2400)
+
+    p = sub.add_parser("port", help="execute a porting run (no validation)")
+    porting_args(p, chain=False)
+    p.set_defaults(func=cmd_port)
+
+    p = sub.add_parser("run", help="port + validate + score")
+    porting_args(p, chain=True)
+    p.set_defaults(func=cmd_port_and_more)
+
+    p = sub.add_parser("validate", help="(re)run validation from the recorded artifact")
+    p.add_argument("name")
+    p.add_argument("version")
+    p.add_argument("run_id")
+    p.set_defaults(func=cmd_validate)
+
+    p = sub.add_parser("score", help="run the scoring judge on a validated run")
+    p.add_argument("name")
+    p.add_argument("version")
+    p.add_argument("run_id")
+    p.add_argument("--score-model", default=JUDGE_MODEL)
+    p.add_argument("--score-timeout", type=int, default=2400)
+    p.add_argument("--agent-cmd", default=None)
+    p.set_defaults(func=cmd_score)
+
+    p = sub.add_parser("list", help="list recorded runs")
+    p.set_defaults(func=cmd_list)
+
+    p = sub.add_parser("show", help="dump a run record")
+    p.add_argument("name")
+    p.add_argument("version")
+    p.add_argument("run_id")
+    p.set_defaults(func=cmd_show)
+
+    args = ap.parse_args()
+    args.func(args)
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Porting run record",
+  "type": "object",
+  "required": [
+    "run_id",
+    "module",
+    "version",
+    "harness",
+    "model",
+    "port_registry_commit",
+    "port_registry_dirty",
+    "expectations_ref",
+    "validation_ref",
+    "started",
+    "finished",
+    "agent_exit"
+  ],
+  "properties": {
+    "run_id": { "type": "string" },
+    "module": { "type": "string" },
+    "version": { "type": "string" },
+    "harness": {
+      "type": "object",
+      "required": ["name", "version"],
+      "properties": {
+        "name": { "type": "string", "description": "e.g. claude-code" },
+        "version": { "type": "string" }
+      }
+    },
+    "model": { "type": "string" },
+    "agent_cmd": { "type": "string", "description": "Set when --agent-cmd overrode the claude invocation (loop testing)" },
+    "port_registry_commit": { "type": "string", "description": "git HEAD of port-registry when the run started" },
+    "port_registry_dirty": { "type": "boolean" },
+    "expectations_ref": { "type": "string", "description": "e.g. v1" },
+    "validation_ref": { "type": "string", "description": "e.g. v1" },
+    "started": { "type": "string" },
+    "finished": { "type": "string" },
+    "agent_exit": { "type": "integer", "description": "Exit code of the porting agent process; -1 if it timed out" },
+    "commits": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["sha", "subject"],
+        "properties": {
+          "sha": { "type": "string" },
+          "subject": { "type": "string" }
+        }
+      }
+    },
+    "stash_created": { "type": "boolean", "description": "True if the agent left the tree dirty and the loop stashed it" },
+    "validation_summary": {
+      "type": "object",
+      "description": "step name -> PASS | FAIL | TIMEOUT | SKIPPED"
+    },
+    "score_summary": {
+      "type": "object",
+      "properties": {
+        "build_coverage": { "type": "string" },
+        "test_coverage": { "type": "string" },
+        "parity": { "type": "boolean" }
+      }
+    }
+  }
+}

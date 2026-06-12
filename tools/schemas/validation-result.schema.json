@@ -1,0 +1,32 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Validation results for a run",
+  "type": "object",
+  "required": ["validation_ref", "bazel_version", "started", "finished", "steps"],
+  "properties": {
+    "validation_ref": { "type": "string" },
+    "bazel_version": { "type": "string", "description": "bazel --version output in the validation tree" },
+    "started": { "type": "string" },
+    "finished": { "type": "string" },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "command", "status", "exit_code", "duration_seconds", "log"],
+        "properties": {
+          "name": { "type": "string" },
+          "command": { "type": "array", "items": { "type": "string" } },
+          "status": { "type": "string", "enum": ["PASS", "FAIL", "TIMEOUT", "SKIPPED"] },
+          "exit_code": { "type": "integer" },
+          "duration_seconds": { "type": "number" },
+          "log": { "type": "string", "description": "Path relative to the run's results/ dir" }
+        }
+      }
+    },
+    "mechanical": {
+      "type": "object",
+      "description": "Raw counts from scoring_queries and test output parsing",
+      "additionalProperties": {}
+    }
+  }
+}

@@ -1,0 +1,4 @@
+work/
+bazel-*
+__pycache__/
+*.pyc

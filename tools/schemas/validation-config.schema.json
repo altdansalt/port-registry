@@ -1,0 +1,31 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Module validation config",
+  "description": "Versioned, module-specific validation steps and scoring queries. Lives at modules/<name>/validation/<vN>/validation.json.",
+  "type": "object",
+  "required": ["steps"],
+  "properties": {
+    "bazel_version": { "type": "string", "description": "USE_BAZEL_VERSION for validation if the module doesn't pin .bazelversion" },
+    "steps": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["name", "command", "timeout_seconds"],
+        "properties": {
+          "name": { "type": "string" },
+          "command": { "type": "array", "items": { "type": "string" } },
+          "timeout_seconds": { "type": "integer" },
+          "informational": {
+            "type": "boolean",
+            "description": "If true, failure is expected signal (e.g. build_parity early on), not a defect in the run recording"
+          }
+        }
+      }
+    },
+    "scoring_queries": {
+      "type": "object",
+      "description": "bazel query expressions evaluated in the validated tree for mechanical counts",
+      "additionalProperties": { "type": "string" }
+    }
+  }
+}
