@@ -1,0 +1,13 @@
+{
+  "harness": {
+    "name": "claude-code",
+    "version": "2.1.175"
+  },
+  "model": "claude-sonnet-4-6",
+  "agent_cmd": null,
+  "agent_exit": 0,
+  "port_registry_commit": "18d0bb7c10ea6fbeae4d4733658177612ec1f5a0",
+  "port_registry_dirty": true,
+  "started": "2026-06-12T20:25:10Z",
+  "finished": "2026-06-12T20:28:47Z"
+}

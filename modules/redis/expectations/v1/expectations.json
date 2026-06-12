@@ -1,0 +1,175 @@
+{
+  "module": "redis",
+  "version": "8.8.0",
+  "existing_build": {
+    "system": "make",
+    "full_build_command": "make -C src MALLOC=libc USE_SYSTEMD=no",
+    "primary_outputs": [
+      {
+        "path": "src/redis-server",
+        "description": "Main Redis server binary (redis-sentinel and redis-check-rdb/aof are hard-linked copies)"
+      },
+      {
+        "path": "src/redis-cli",
+        "description": "Redis command-line client"
+      },
+      {
+        "path": "src/redis-benchmark",
+        "description": "Redis benchmark tool"
+      }
+    ],
+    "build_targets": [
+      {
+        "name": "redis-server",
+        "kind": "binary",
+        "notes": "Main server; sentinel/check-rdb/check-aof are installed as copies of this binary"
+      },
+      {
+        "name": "redis-sentinel",
+        "kind": "binary",
+        "notes": "Installed as a copy of redis-server"
+      },
+      {
+        "name": "redis-check-rdb",
+        "kind": "binary",
+        "notes": "Installed as a copy of redis-server"
+      },
+      {
+        "name": "redis-check-aof",
+        "kind": "binary",
+        "notes": "Installed as a copy of redis-server"
+      },
+      {
+        "name": "redis-cli",
+        "kind": "binary"
+      },
+      {
+        "name": "redis-benchmark",
+        "kind": "binary"
+      },
+      {
+        "name": "deps/hiredis/libhiredis.a",
+        "kind": "static_library",
+        "notes": "Bundled dependency built in-tree"
+      },
+      {
+        "name": "deps/lua/src/liblua.a",
+        "kind": "static_library",
+        "notes": "Bundled Lua 5.1 fork built in-tree"
+      },
+      {
+        "name": "deps/jemalloc/lib/libjemalloc.a",
+        "kind": "static_library",
+        "notes": "Default allocator on Linux; requires ./configure run inside deps/jemalloc"
+      },
+      {
+        "name": "deps/hdr_histogram/libhdrhistogram.a",
+        "kind": "static_library"
+      },
+      {
+        "name": "deps/fpconv/libfpconv.a",
+        "kind": "static_library"
+      },
+      {
+        "name": "deps/xxhash/libxxhash.a",
+        "kind": "static_library"
+      },
+      {
+        "name": "deps/tre/libtre.a",
+        "kind": "static_library",
+        "notes": "Regex library used by redis-server"
+      },
+      {
+        "name": "deps/linenoise/linenoise.o",
+        "kind": "other",
+        "notes": "Linked directly into redis-cli as a .o"
+      }
+    ],
+    "determinism_notes": "The build is non-deterministic by default. src/mkreleasehdr.sh embeds: (1) a GIT_SHA1 from `git show-ref --head`, (2) a BUILD_ID composed of `uname -n` (hostname) and `date +%s` (Unix timestamp). Setting SOURCE_DATE_EPOCH neutralises the timestamp component but not the hostname. For byte-for-byte parity between the existing-build and Bazel-native builds: (a) pass GIT_SHA1 and GIT_DIRTY as fixed env vars to mkreleasehdr.sh, (b) set SOURCE_DATE_EPOCH to a fixed epoch, (c) set BUILD_ID explicitly or patch mkreleasehdr.sh to use a deterministic value, (d) pass -fdebug-prefix-map=<srcroot>=. to strip embedded absolute paths from DWARF. LTO (-flto=auto) is enabled at -O3; disable with OPTIMIZATION=-O2 or ENABLE_LTO= for simpler parity. Use MALLOC=libc to avoid jemalloc's configure step inside the sandbox."
+  },
+  "existing_tests": {
+    "full_test_command": "make -C src test",
+    "suites": [
+      {
+        "name": "unit",
+        "approx_test_count": 1185,
+        "command": "tclsh tests/test_helper.tcl --single unit/<name>",
+        "notes": "50 .tcl files under tests/unit/; covers core data types, commands, config, ACL, pub/sub, scripting, networking etc. Run via ./runtest from source root."
+      },
+      {
+        "name": "unit/type",
+        "approx_test_count": 844,
+        "command": "tclsh tests/test_helper.tcl --single unit/type/<name>",
+        "notes": "13 .tcl files covering string, list, set, hash, zset, stream, incr, geo etc."
+      },
+      {
+        "name": "unit/moduleapi",
+        "approx_test_count": 428,
+        "command": "./runtest-moduleapi",
+        "notes": "~57 .tcl files; requires building 45 .so test modules from tests/modules/. Tests module API: blockedclient, auth, defrag, streams, keyspecs etc."
+      },
+      {
+        "name": "unit/cluster",
+        "approx_test_count": 11,
+        "command": "tclsh tests/test_helper.tcl --single unit/cluster/<name>",
+        "notes": "15 .tcl files covering cluster-mode features: slot migration, sharded pubsub, slot stats, TLS etc."
+      },
+      {
+        "name": "integration",
+        "approx_test_count": 274,
+        "command": "tclsh tests/test_helper.tcl --single integration/<name>",
+        "notes": "28 .tcl files covering AOF, replication (9 files), psync, RDB load/save, redis-cli, redis-benchmark, logging, failover etc."
+      },
+      {
+        "name": "cluster (runtest-cluster)",
+        "approx_test_count": 271,
+        "command": "./runtest-cluster",
+        "notes": "31 .tcl files under tests/cluster/tests/ run via a separate harness (tests/cluster/run.tcl). Requires spawning multi-node clusters."
+      },
+      {
+        "name": "sentinel (runtest-sentinel)",
+        "approx_test_count": 94,
+        "command": "./runtest-sentinel",
+        "notes": "21 .tcl files under tests/sentinel/tests/ run via tests/sentinel/run.tcl. Tests Sentinel failover, config propagation, port-0 mode etc."
+      }
+    ]
+  },
+  "host_requirements": [
+    "gcc or clang (C11 / gnu11 support required for vector-sets; falls back to c99 otherwise)",
+    "make (GNU make)",
+    "tclsh 8.5 or newer (for test harness; tclsh8.5, tclsh8.6, tclsh8.7, or tclsh9.0)",
+    "pkg-config (optional; used for libssl/libcrypto/libsystemd detection; absent = static fallback)",
+    "python3 or python (optional; only needed if regenerating commands.def from commands/*.json)",
+    "openssl / libssl-dev (optional; only for TLS builds)",
+    "libsystemd-dev (optional; auto-detected via pkg-config)",
+    "sh, uname, date, git (used by mkreleasehdr.sh at build time)"
+  ],
+  "hermeticity_hazards": [
+    "mkreleasehdr.sh calls `git show-ref --head` (network-independent but requires .git directory; absent in sandbox without it) and `date +%s` (timestamp nondeterminism). The BUILD_ID also embeds `uname -n` (hostname).",
+    "jemalloc dependency runs ./configure (autoconf) inside deps/jemalloc/ at build time; uses shell, uname, and writes into the source tree. Use MALLOC=libc to skip jemalloc entirely.",
+    "deps/Makefile builds hiredis, lua, linenoise, hdr_histogram, fpconv, xxhash, and tre with recursive make; all write into the source tree. In Bazel these must be declared as outputs or pre-built.",
+    "Test harness writes to tests/tmp/ relative to the working directory (server configs, RDB/AOF files, Unix sockets). The working directory must be writable.",
+    "Tests spawn live redis-server processes on localhost ports starting at 21111 and use up to 8000 ports. Requires loopback networking inside the sandbox.",
+    "Some tests write diagnostic files to /tmp (e.g., tests/unit/other.tcl writes /tmp/<dumpname>*.txt on failure; server.tcl writes /tmp/malloc_log.txt on macOS). The sandbox must allow writes to /tmp.",
+    "Test harness uses `ulimit -n 1024` to raise file descriptor limits; the sandbox must permit this.",
+    "Module API tests (runtest-moduleapi) compile ~45 shared libraries (.so) from tests/modules/ at test time. This compilation must succeed inside the sandbox.",
+    "Cluster and sentinel tests require spawning multiple redis-server processes and expect them to discover each other via localhost; they may time out if process limits are low.",
+    "The build detects the host architecture at compile time via `uname -s` and `uname -m` to set platform-specific flags (SunOS, Darwin, Linux, ARM). Cross-compilation is unsupported without patching."
+  ],
+  "porting_guidance": [
+    "1. Start with MALLOC=libc to eliminate the jemalloc autoconf step. Declare all bundled deps (hiredis, lua, linenoise, hdr_histogram, fpconv, xxhash, tre) as individual cc_library Bazel targets with their own srcs.",
+    "2. Wrap the existing-build target as a genrule that runs `make -C src MALLOC=libc USE_SYSTEMD=no` with all source files declared as inputs and the three primary binaries as outputs.",
+    "3. For //:build_parity, neutralise non-determinism by: (a) patching mkreleasehdr.sh to use SOURCE_DATE_EPOCH=0 and a fixed BUILD_ID string, (b) passing -fdebug-prefix-map to strip absolute paths, (c) disabling LTO with ENABLE_LTO=.",
+    "4. The native Bazel build (//:bazel_tests) should target redis-server first (the largest binary). Use cc_binary with the objects listed in REDIS_SERVER_OBJ plus the vector-sets objects from modules/vector-sets/.",
+    "5. For //:existing_tests, wrap `./runtest` in a genrule/sh_test. The test must run from the source root, requires a writable tests/tmp/ directory, and needs loopback networking. Use local=True or RUN_UNDER to relax sandbox restrictions.",
+    "6. Module API tests require the .so files from tests/modules/. Declare them as cc_shared_library targets and make them available to the test wrapper.",
+    "7. Cluster and sentinel tests are the hardest to sandbox (multiple server processes, timing-sensitive). Port them last or mark them as manual/local tests.",
+    "8. The commands.def file is pre-generated in the tree; do not attempt to regenerate it in Bazel (requires Python and the commands/*.json sources, but it is checked in).",
+    "9. On Linux, the build links -rdynamic, -ldl, -lpthread, -lrt, and -lm. Make sure these are declared in linkopts for the Bazel cc_binary rules.",
+    "10. The tre library uses a custom Makefile; vendor it as a cc_library with its sources from deps/tre/lib/ and the include path deps/tre/local_includes."
+  ],
+  "scoring": {
+    "build_denominator": 6,
+    "test_denominator": 3107
+  }
+}
