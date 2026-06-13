@@ -1,0 +1,13 @@
+{
+  "harness": {
+    "name": "claude-code",
+    "version": "2.1.176"
+  },
+  "model": "claude-opus-4-8",
+  "agent_cmd": null,
+  "agent_exit": 0,
+  "port_registry_commit": "a3d6f788df60b6b0ba336488d0d6a3956285cb11",
+  "port_registry_dirty": false,
+  "started": "2026-06-13T11:37:14Z",
+  "finished": "2026-06-13T11:41:39Z"
+}
