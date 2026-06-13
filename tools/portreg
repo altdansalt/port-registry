@@ -229,9 +229,37 @@ def materialize_module(name, version, run_dir, dest):
 
 # ------------------------------------------------------------ agent runner
 
+# API error statuses that mean the gateway/account is unusable, not that the
+# agent did a bad job: auth and billing. A run hitting these is an
+# infrastructure casualty and must not be recorded as a scored attempt.
+INFRA_ERROR_STATUSES = {401, 402, 403}
+
+
+def scan_infra_error(trace_path):
+    """Return (status, message) of the last fatal infra API error in a
+    stream-json trace, or None. Tolerant of partial/non-JSON lines."""
+    last = None
+    try:
+        with open(trace_path, errors="replace") as f:
+            for line in f:
+                if '"api_error_status"' not in line:
+                    continue
+                try:
+                    ev = json.loads(line)
+                except ValueError:
+                    continue
+                status = ev.get("api_error_status")
+                if status in INFRA_ERROR_STATUSES:
+                    msg = ev.get("result") or ""
+                    last = (status, msg.strip().splitlines()[0] if msg else "")
+    except FileNotFoundError:
+        return None
+    return last
+
+
 def run_agent(prompt, cwd, model, trace_path, timeout, agent_cmd=None, extra_env=None):
     """Run a headless agent; stream-json trace lands at trace_path (.jsonl),
-    gzipped afterward. Returns (exit_code, gz_path)."""
+    gzipped afterward. Returns (exit_code, gz_path, infra_error)."""
     env = os.environ.copy()
     env.update(GATEWAY_ENV)
     for k in list(env):
@@ -262,7 +290,8 @@ def run_agent(prompt, cwd, model, trace_path, timeout, agent_cmd=None, extra_env
                 pass
             p.wait()
             code = -1
-    return code, gzip_file(trace_path)
+    infra_error = None if agent_cmd else scan_infra_error(trace_path)
+    return code, gzip_file(trace_path), infra_error
 
 
 def latest_ref(base, prefix="v"):
@@ -379,12 +408,15 @@ def cmd_judge(args):
     commit, dirty = registry_commit()
     started = now_iso()
     print(f"running judge ({args.model}) ...")
-    code, trace_gz = run_agent(
+    code, trace_gz, infra_error = run_agent(
         prompt, cwd=src, model=args.model, trace_path=workdir / "trace.jsonl",
         timeout=args.timeout, agent_cmd=args.agent_cmd,
         extra_env={"PORTREG_OUT_PATH": str(out_path),
                    "PORTREG_MODULE": name, "PORTREG_VERSION": version})
     finished = now_iso()
+    if infra_error and not out_path.exists():
+        die(f"judge aborted by gateway error {infra_error[0]}: {infra_error[1]}\n"
+            f"  nothing recorded; trace kept at {trace_gz}")
     if not out_path.exists():
         die(f"judge exited {code} without writing {out_path}; trace: {trace_gz}")
 
@@ -453,13 +485,19 @@ def cmd_port(args):
     commit, dirty = registry_commit()
     started = now_iso()
     print(f"running porter ({args.agent_cmd or args.model}), timeout {args.timeout}s ...")
-    agent_exit, trace_gz = run_agent(
+    agent_exit, trace_gz, infra_error = run_agent(
         prompt, cwd=src, model=args.model, trace_path=workdir / "trace.jsonl",
         timeout=args.timeout, agent_cmd=args.agent_cmd,
         extra_env={"PORTREG_MODULE": name, "PORTREG_VERSION": version,
                    "USE_BAZEL_VERSION": DEFAULT_BAZEL_VERSION})
     finished = now_iso()
     print(f"porter exited {agent_exit}")
+    if infra_error:
+        # Gateway/billing failure mid-port: not a fair attempt. Discard the
+        # run rather than record a misleading low score.
+        shutil.rmtree(run_dir, ignore_errors=True)
+        die(f"port aborted by gateway error {infra_error[0]}: {infra_error[1]}\n"
+            f"  run {run_id} discarded (not recorded); fix credits/auth and re-run")
     if trace_gz:
         shutil.move(trace_gz, run_dir / "trace.jsonl.gz")
 
@@ -677,12 +715,17 @@ def cmd_score(args):
 
     model = getattr(args, "score_model", None) or JUDGE_MODEL
     print(f"running scoring judge ({args.agent_cmd or model}) ...")
-    code, trace_gz = run_agent(
+    code, trace_gz, infra_error = run_agent(
         prompt, cwd=tree, model=model, trace_path=workdir / "score-trace.jsonl",
         timeout=args.score_timeout, agent_cmd=args.agent_cmd,
         extra_env={"PORTREG_OUT_PATH": str(out_path),
                    "PORTREG_MODULE": name, "PORTREG_VERSION": version,
                    "USE_BAZEL_VERSION": DEFAULT_BAZEL_VERSION})
+    if infra_error and not out_path.exists():
+        # Validation data is real and stays; only the score is missing.
+        die(f"scoring aborted by gateway error {infra_error[0]}: {infra_error[1]}\n"
+            f"  validation results kept; re-run 'portreg score {name} {version} {run_id}' "
+            f"once credits/auth are restored")
     if not out_path.exists():
         die(f"scoring judge exited {code} without writing {out_path}; trace: {trace_gz}")
     score = readj(out_path)
